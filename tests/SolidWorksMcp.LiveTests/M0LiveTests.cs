@@ -31,6 +31,47 @@ public class M0LiveTests(LiveFixture fx) : LiveTest(fx)
     }
 
     [Fact]
+    public async Task A_call_holds_CommandInProgress_for_its_length_and_gives_it_back()
+    {
+        // Without it SOLIDWORKS answers each COM call in 1.5 to 34 ms instead of 0.1 ms. Left on, it would hold
+        // SOLIDWORKS' own updates for the user after the call.
+        Assert.False(await TestHooks.CommandInProgressAsync(S));
+        bool[] seen = await TestHooks.CommandInProgressInCallAsync(S); // at its start, in a nested call, after that one
+        Assert.Equal([true, true, true], seen);
+        Assert.False(await TestHooks.CommandInProgressAsync(S));
+        var ex = await Assert.ThrowsAsync<SwException>(() => TestHooks.CommandInProgressInCallAsync(S, fail: true));
+        Assert.Equal(ErrorCodes.InvalidArgument, ex.Code);
+        Assert.False(await TestHooks.CommandInProgressAsync(S));
+
+        // SOLIDWORKS counts it, so what server processes that ended inside a call left stays through a plain true and
+        // false: the next call takes it all down, and so does the next server to connect.
+        await TestHooks.LeaveCommandInProgressAsync(S);
+        await TestHooks.LeaveCommandInProgressAsync(S);
+        Assert.True(await TestHooks.CommandInProgressAsync(S));
+        await TestHooks.CommandInProgressInCallAsync(S);
+        Assert.False(await TestHooks.CommandInProgressAsync(S));
+        await TestHooks.LeaveCommandInProgressAsync(S);
+        using (var next = new SwSession(SwOptions.FromEnvironment())) await next.ConnectAsync(launch: false);
+        Assert.False(await TestHooks.CommandInProgressAsync(S));
+    }
+
+    [Fact]
+    public async Task A_write_while_a_PropertyManager_is_open_is_USER_BUSY()
+    {
+        // CheckUserCommand reads the running command inside the call, where CommandInProgress is true.
+        string doc = await BlockAsync("user_busy");
+        string page = await TestHooks.RunCommandAsync(S, 554 /* swCommands_Plane */);
+        try
+        {
+            Assert.NotEqual("", page);
+            var ex = await Assert.ThrowsAsync<SwException>(() => new FeatureManagementService(S).RebuildAsync(doc, false));
+            Assert.Equal(ErrorCodes.UserBusy, ex.Code);
+            Assert.Contains(page, ex.Message);
+        }
+        finally { Assert.Equal("", await TestHooks.RunCommandAsync(S, -1 /* swCommands_PmCancel */)); }
+    }
+
+    [Fact]
     public async Task Box_extrude_matches_the_oracle()
     {
         string doc = await BlockAsync("box");
@@ -243,5 +284,6 @@ public class M0LiveTests(LiveFixture fx) : LiveTest(fx)
         Assert.True(answered.Closed);
         for (int i = 0; i < 50 && session.Dispatcher.Current is not null; i++) await Task.Delay(100);
         Assert.Contains(session.Dispatcher.LateCompletions, l => l.Name == "vba_run" && l.Succeeded);
+        Assert.False(await TestHooks.CommandInProgressAsync(session)); // a call its caller gave up on gives it back too
     }
 }

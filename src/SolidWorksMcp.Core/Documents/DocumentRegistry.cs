@@ -118,27 +118,56 @@ internal sealed class DocumentRegistry
         _file = null;
     }
 
-    /// <summary>Drops entries of documents that are no longer open (and refreshes titles/paths of the rest).</summary>
+    /// <summary>
+    /// Drops entries of documents that are no longer open (and refreshes titles/paths of the rest). An entry's document is
+    /// the same COM object, else the one with its path, else (both untitled) with its title. Runs before every call that
+    /// needs a document.
+    /// </summary>
     public void Prune(IReadOnlyCollection<IModelDoc2> openDocs)
     {
         int before = _entries.Count;
-        _entries.RemoveAll(e => !openDocs.Any(d => ReferenceEquals(d, e.Doc) || Same(d, e)));
-        foreach (var e in _entries)
+        var open = new OpenIndex(openDocs);
+        _entries.RemoveAll(e =>
         {
-            var live = openDocs.FirstOrDefault(d => ReferenceEquals(d, e.Doc)) ?? openDocs.First(d => Same(d, e));
+            var live = open.Holds(e.Doc) ? e.Doc : open.Find(e.Path, e.Title);
+            if (live is null) return true;
             e.Doc = live;
             e.Title = SafeTitle(live);
-            e.Path = SafePath(live);
-        }
-        if (Target is not null && !openDocs.Any(d => ReferenceEquals(d, Target))) Target = null;
+            e.Path = open.PathOf(live);
+            return false;
+        });
+        if (Target is not null && !open.Holds(Target)) Target = null;
         if (_entries.Count != before) Persist();
     }
 
-    private static bool Same(IModelDoc2 d, Entry e)
+    /// <summary>
+    /// The open documents, each one's path read once and then matched in memory: compared pair by pair, an assembly of 120
+    /// parts cost about 7 000 COM reads a call.
+    /// </summary>
+    private sealed class OpenIndex
     {
-        string p = SafePath(d);
-        if (p.Length > 0 || e.Path.Length > 0) return string.Equals(p, e.Path, StringComparison.OrdinalIgnoreCase);
-        return string.Equals(SafeTitle(d), e.Title, StringComparison.Ordinal);
+        private readonly Dictionary<object, string> _paths = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<string, IModelDoc2> _byPath = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, IModelDoc2> _untitled = new(StringComparer.Ordinal);
+
+        public OpenIndex(IReadOnlyCollection<IModelDoc2> docs)
+        {
+            foreach (var d in docs)
+            {
+                string path = SafePath(d);
+                _paths[d] = path;
+                if (path.Length > 0) _byPath.TryAdd(path, d);
+                else _untitled.TryAdd(SafeTitle(d), d);
+            }
+        }
+
+        public bool Holds(IModelDoc2 doc) => _paths.ContainsKey(doc);
+
+        public string PathOf(IModelDoc2 doc) => _paths[doc];
+
+        /// <summary>The document with this path or, for an empty one, the unsaved document with this title.</summary>
+        public IModelDoc2? Find(string path, string title) =>
+            path.Length > 0 ? _byPath.GetValueOrDefault(path) : _untitled.GetValueOrDefault(title);
     }
 
     // ------------------------------------------------------------------ persistence
@@ -155,11 +184,10 @@ internal sealed class DocumentRegistry
         try
         {
             var saved = JsonSerializer.Deserialize<List<Saved>>(File.ReadAllText(_file), Json) ?? [];
+            var open = new OpenIndex(openDocs);
             foreach (var s in saved)
             {
-                var doc = openDocs.FirstOrDefault(d =>
-                    s.Path.Length > 0 ? string.Equals(SafePath(d), s.Path, StringComparison.OrdinalIgnoreCase)
-                                      : SafePath(d).Length == 0 && string.Equals(SafeTitle(d), s.Title, StringComparison.Ordinal));
+                var doc = open.Find(s.Path, s.Title);
                 if (doc is null || s.Class == DocClass.Foreign) continue;
                 var e = Track(doc);
                 e.Class = s.Class;
@@ -186,14 +214,19 @@ internal sealed class DocumentRegistry
 
     // ------------------------------------------------------------------ safe accessors
 
+    /// <summary>Titles and paths read over COM so far, so that a live test can hold what one call reads.</summary>
+    internal static long DocReads;
+
     internal static string SafeTitle(IModelDoc2 doc)
     {
+        DocReads++;
         try { return doc.GetTitle() ?? ""; }
         catch { return ""; }
     }
 
     internal static string SafePath(IModelDoc2 doc)
     {
+        DocReads++;
         try { return doc.GetPathName() ?? ""; }
         catch { return ""; }
     }

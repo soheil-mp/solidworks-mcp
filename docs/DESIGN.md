@@ -134,6 +134,12 @@ MCP client (Claude Code / Desktop / …)
 - **Cancellation.** The MCP CancellationToken drops a queued call. A running call is abandoned, as on timeout.
 - **Bypass.** `dialog_list`, `dialog_respond` and the Win32 part of `sw_status` never enter the queue, so they work
   while the STA is blocked.
+- **Fixed cost per call.** `RunAsync` sets `ISldWorks.CommandInProgress`, and the dispatcher gives it back once the
+  operation, failed or abandoned ones too, and the release of its COM objects are over: without it SolidWorks answers
+  every COM call in 1.5 to 34 ms instead of 0.1 ms. SolidWorks counts it, so the end of an operation also takes down what
+  a server process that ended inside one left.
+  Binding the document reads each open document's path once and matches in memory, so it grows with the number of loaded
+  documents, not its square.
 - **RCW hygiene.** After each operation that ran longer than 100 ms, the dispatcher runs `GC.Collect()` plus
   `WaitForPendingFinalizers()` on the STA, which releases transient faces, edges and features. Long-lived RCWs (the
   application, registry documents) are never force-released.

@@ -92,6 +92,12 @@ public sealed class StaDispatcher : IDisposable
     /// </summary>
     public TimeSpan DialogGrace { get; set; } = TimeSpan.FromSeconds(2.5);
 
+    /// <summary>
+    /// Runs on the STA thread after each operation and the release of its COM objects, before the cross-process lock is
+    /// given back (set by the session). Must not throw.
+    /// </summary>
+    internal Action? OperationEnded { get; set; }
+
     /// <summary>Returns the unexpected modal dialogs currently blocking the running operation (set by the session).</summary>
     internal Func<OperationContext, IReadOnlyList<DialogInfo>>? BlockingDialogProbe { get; set; }
 
@@ -208,7 +214,6 @@ public sealed class StaDispatcher : IDisposable
             finally
             {
                 OleMessageFilter.ShouldStop = null;
-                if (locked) _mutex?.ReleaseMutex();
                 _current = null;
                 // Release the transient RCWs (faces, edges, features…) the operation created, so SOLIDWORKS can free
                 // the API objects they pin. Cheap for small heaps; only after operations that did real work.
@@ -216,6 +221,11 @@ public sealed class StaDispatcher : IDisposable
                 {
                     GC.Collect();
                     GC.WaitForPendingFinalizers();
+                }
+                if (locked)
+                {
+                    OperationEnded?.Invoke();
+                    _mutex?.ReleaseMutex();
                 }
                 string status = (item.Succeeded ? "completed" : "failed") + (item.Abandoned ? " (after the caller gave up)" : "");
                 _last = new LastOperation(item.Name, item.StartedUtc!.Value,

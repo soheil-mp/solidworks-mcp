@@ -11,7 +11,7 @@ internal static class DocLocator
         if (want.Length > 1 && (want[0] == 'D' || want[0] == 'd') && int.TryParse(want.AsSpan(1), out _))
         {
             var e = registry.FindHandle(want);
-            var live = e is null ? null : open.FirstOrDefault(d => ReferenceEquals(d, e.Doc) || SameDoc(d, e.Doc));
+            var live = e is null ? null : open.FirstOrDefault(d => ReferenceEquals(d, e.Doc)) ?? open.FirstOrDefault(d => SameDoc(d, e.Doc));
             if (live is not null) return live;
             throw new SwException(ErrorCodes.DocClosed, $"Document {want}{(e is null ? "" : $" ('{e.Title}')")} is not open any more.",
                 "doc_list shows the open documents.");
