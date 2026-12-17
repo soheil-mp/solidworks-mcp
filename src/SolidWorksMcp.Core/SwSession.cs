@@ -58,7 +58,7 @@ public sealed class SwSession : IDisposable
     {
         Options = options ?? SwOptions.FromEnvironment();
         _log = loggerFactory?.CreateLogger("SolidWorksMcp.Session") ?? NullLogger.Instance;
-        Dispatcher = new StaDispatcher { MaxQueueWait = Options.MaxQueueWait };
+        Dispatcher = new StaDispatcher { MaxQueueWait = Options.MaxQueueWait, OperationEnded = ReleaseCommand };
         Journal = new PreferenceJournal(Options.DataDir);
         Paths = PathPolicy.FromEnvironment(Options.DataDir);
         Watchdog = new DialogWatchdog(Dispatcher, () => ProcessId, loggerFactory?.CreateLogger("SolidWorksMcp.Watchdog"));
@@ -145,6 +145,7 @@ public sealed class SwSession : IDisposable
             try
             {
                 var app = Attach(launch: false);
+                HoldCommand(app);
                 if (ProcessId is int pid) op.MarkPreExisting(Dialogs.List(pid));
                 var ctx = new SwContext(this, app, op);
                 ctx.Bind(options);
@@ -185,6 +186,44 @@ public sealed class SwSession : IDisposable
                     "the operation isn't supported in this state.", ex);
             }
         }, options.Timeout ?? Options.DefaultTimeout, options.DialogRules, cancellationToken);
+    }
+
+    private ISldWorks? _commandHeld; // STA thread only: the instance whose CommandInProgress this operation holds
+
+    /// <summary>
+    /// Holds ISldWorks.CommandInProgress until the operation and the release of its COM objects are over: it tells
+    /// SOLIDWORKS that an outside application is making a sequence of API calls. Without it SOLIDWORKS 2023 goes through its
+    /// idle work after each COM call: 1.5 ms a call with nothing open and about 34 ms with an assembly of 60 parts, however
+    /// small the call, instead of 0.1 ms (measured live 2026-12-17); an operation makes hundreds to thousands, and as
+    /// many releases. An optimisation: a failure to set it never fails the operation.
+    /// </summary>
+    private void HoldCommand(ISldWorks app)
+    {
+        if (_commandHeld is not null) return; // a nested call
+        try
+        {
+            app.CommandInProgress = true;
+            _commandHeld = app;
+        }
+        catch (Exception ex) { _log.LogDebug(ex, "CommandInProgress not set"); }
+    }
+
+    /// <summary>
+    /// Gives CommandInProgress back (the dispatcher's <see cref="StaDispatcher.OperationEnded"/>). SOLIDWORKS counts it:
+    /// each true needs its false, and one left by a process that ended inside an operation stays. So it is taken down
+    /// until it reads false.
+    /// </summary>
+    private void ReleaseCommand()
+    {
+        if (_commandHeld is not { } app) return;
+        _commandHeld = null;
+        try
+        {
+            app.CommandInProgress = false;
+            for (int left = 0; left < 100 && app.CommandInProgress; left++) app.CommandInProgress = false;
+        }
+        catch (Exception ex) when (ComArgs.IsDisconnect(ex)) { /* SOLIDWORKS closed: it went with it */ }
+        catch (Exception ex) { _log.LogWarning(ex, "CommandInProgress not given back; the next operation takes it down"); }
     }
 
     /// <summary>Attaches to the running SOLIDWORKS, or launches it when <paramref name="launch"/> is true.</summary>
@@ -230,6 +269,7 @@ public sealed class SwSession : IDisposable
         }
 
         _app = app;
+        HoldCommand(app); // for the registry's reads below
         _pid = app.GetProcessID();
         _revision = app.RevisionNumber();
         try { Interlocked.Exchange(ref _mainHwnd, ((IFrame)(object)app.Frame()).GetHWndx64()); }

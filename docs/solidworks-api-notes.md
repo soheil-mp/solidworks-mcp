@@ -19,6 +19,12 @@ type libraries and writes `sldworks_api.txt`, `swconst_enums.txt`, `swcommands.t
 - **Attach.** `GetActiveObject` via P/Invoke (oleaut32) plus `CLSIDFromProgID("SldWorks.Application")`, then cast to
   `ISldWorks`. VERIFIED from .NET 10 with embedded interop types (NoPIA).
 - **Revision.** `ISldWorks.RevisionNumber()` returns `"33.1.2"`; that is SOLIDWORKS 2025 SP1.2.
+- **Cost of a COM call.** From another process one small call (`RevisionNumber`, `GetPathName`) took 1.2 to 1.9 ms on
+  2023 SP3 with nothing open and 33 to 35 ms with an assembly of 60 parts open, SOLIDWORKS using CPU at every call. With
+  `ISldWorks.CommandInProgress = true` it takes 0.1 ms in both (VERIFIED 2026-12-17). **It is a counter, not a switch**:
+  after three `true` it reads true until the third `false`; it does not go below zero; and a `true` left by a process that
+  has ended stays. Take it down until it reads false, after
+  the COM objects are released: a release costs the same as a call. `SwSession` does this for each operation.
 - **Default templates.** `ISldWorks.GetUserPreferenceStringValue(swDefaultTemplatePart = 8)` (assembly 9, drawing 10). On
   the test machine `Part.PRTDOT` was **CGS**. MBD templates (`templates\MBD\part 0051mm to 0250mm.prtdot`) are MMGS.
 - **Units.**

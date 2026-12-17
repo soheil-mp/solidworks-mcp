@@ -197,6 +197,40 @@ public class AssemblyLiveTests(LiveFixture fx) : LiveTest(fx)
     // ------------------------------------------------------------------ asm_insert
 
     [Fact]
+    public async Task A_call_reads_each_loaded_document_a_fixed_number_of_times()
+    {
+        // Binding a call compared every tracked document with every open one, a path read over COM each time: about
+        // N²/2 reads a call, so 120 loaded documents cost 7 000 before the tool did anything.
+        const int parts = 24;
+        var cube = await CubeAsync("many");
+        var files = Enumerable.Range(0, parts).Select(i => Path.Combine(_dir, $"many{i:00}_{_tag}.sldprt")).ToList();
+        foreach (var f in files) File.Copy(cube.Path, f);
+        string asm = await NewAssemblyAsync("many");
+        Assert.Equal(parts, await TestHooks.AddComponentsRawAsync(S, asm, files));
+        int loaded = (await Docs.ListAsync()).Documents.Count; // and every loaded document is tracked from here on
+        Assert.InRange(loaded, parts + 2, int.MaxValue);
+        long reads = await TestHooks.EmptyCallReadsAsync(S, asm);
+        Assert.True(reads <= 3 * loaded, $"{reads} reads of a title or path for {loaded} loaded documents");
+
+        // The COM objects a call made are released after it, and the next call waits for that: 34 ms each when SOLIDWORKS no
+        // longer knows that a sequence of calls is running.
+        int made = await TestHooks.WalkFeaturesAsync(S);
+        Assert.InRange(made, 200, int.MaxValue);
+        var wait = System.Diagnostics.Stopwatch.StartNew();
+        await TestHooks.EmptyCallReadsAsync(S, asm);
+        Assert.True(wait.Elapsed.TotalSeconds < 2, $"the call after one that made {made} COM objects took {wait.Elapsed.TotalSeconds:0.0} s");
+
+        // The same for a restarted server, which re-claims the documents its registry file names.
+        var opt = SwOptions.FromEnvironment() with { DataDir = Path.Combine(_dir, "data") };
+        Directory.CreateDirectory(opt.DataDir);
+        using (var first = new SwSession(opt)) Assert.Equal(loaded, await TestHooks.OwnAllAsync(first));
+        using var second = new SwSession(opt);
+        long claimed = await TestHooks.ConnectReadsAsync(second);
+        Assert.All((await new DocumentService(second).ListAsync()).Documents, d => Assert.Equal("owned", d.Access));
+        Assert.True(claimed <= 6 * loaded, $"{claimed} reads of a title or path to re-claim {loaded} documents");
+    }
+
+    [Fact]
     public async Task Insert_puts_the_origin_at_originMm_not_the_box_center_and_reports_the_auto_fix()
     {
         var box = await BoxAsync("box");
